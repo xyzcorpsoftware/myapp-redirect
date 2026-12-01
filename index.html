@@ -71,8 +71,41 @@
             // Split it across constants and the check can no longer see the whole.
             ANDROID_INTENT_TEMPLATE: "intent://link.xyzcorp.io/coupon?code=CODE#Intent;scheme=https;package=io.xyz.xexpressapp;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dio.xyz.xexpressapp;end",
             MSG_APP_NOT_INSTALLED: "라운지엑스앱이 설치되어 있지 않아요\n잠시 후 앱 스토어로 이동할 예정이에요",
-            MSG_UNSUPPORTED_DEVICE: "This device is not supported. code: "
+            MSG_UNSUPPORTED_DEVICE: "This device is not supported. code: ",
+            TRACE_URL: "https://link.xyzcorp.io/trace/legacy-qr"
         };
+
+        // One random id per page load, so the steps of one scan can be put back together.
+        const TRACE_ID = Math.random().toString(36).slice(2, 10);
+
+        // Records how far a scan got. This page is on GitHub Pages, which gives us no request
+        // log, so a scan that fails here left no trace at all: on 2026-11-28 a phone showed a
+        // white "address not found" screen and nothing could say what the phone was or which
+        // step failed. Each call sends one GET to link.xyzcorp.io, whose S3 access log keeps the
+        // full query and the time (lounge-x-app docs/contract/deeplink-surface.md §5.5). The log's
+        // own user-agent column is "-" for every request CloudFront signs, which is every
+        // well-formed one (measured 2026-12-01: only the raw-% requests that broke the signature
+        // kept it), so the user agent rides in the query as `ua`. The object does not exist, so
+        // the answer is a 403 nobody reads; only the log line matters. `trace/` is outside the three page keys the visit count reads, so these
+        // lines never inflate it. Fire-and-forget with keepalive: the redirect never waits for
+        // it, and the request survives the navigation that follows. `q` is the query exactly as
+        // the scanner delivered it, to catch a scanner that cut or rewrote the address.
+        // Read: D=$(mktemp -d); aws s3 sync s3://link-xyzcorp-io-cf-logs/s3/ "$D" --quiet;
+        //       grep -rh 'trace/legacy-qr' "$D"   (UTC timestamps, delivered 15-60 min late)
+        function trace(step, code) {
+            try {
+                const url = new URL(REDIRECT_CONSTANTS.TRACE_URL);
+                url.searchParams.set("t", TRACE_ID);
+                url.searchParams.set("step", step);
+                url.searchParams.set("code", code);
+                url.searchParams.set("q", window.location.search);
+                url.searchParams.set("ua", navigator.userAgent);
+                fetch(url.toString(), { mode: "no-cors", keepalive: true, cache: "no-store" })
+                    .catch(function () {});
+            } catch (error) {
+                // A browser without fetch or URL still gets the redirect; only the trace is lost.
+            }
+        }
 
         function getQueryParams() {
             const params = new URLSearchParams(window.location.search);
@@ -100,6 +133,8 @@
             const params = getQueryParams();
             const code = params.code || "";
             const target = couponLink(code);
+            const android = /Android/i.test(navigator.userAgent);
+            trace(android ? "load-android" : "load", code);
             // Android: nothing navigates by itself, and the button is an intent URL.
             // Measured 2026-09-07 on a Galaxy S20 (Android 13, Samsung Internet) with
             // the Play build installed and link.xyzcorp.io verified: the script-driven
@@ -112,12 +147,14 @@
             // package (nothing else can claim it) and falls back to the Play page when
             // the app is absent. iOS keeps the script-driven navigation because there
             // it does open the app from a camera scan (measured the same day).
-            if (/Android/i.test(navigator.userAgent)) {
+            if (android) {
                 const openApp = document.getElementById("open-app");
                 openApp.href = REDIRECT_CONSTANTS.ANDROID_INTENT_TEMPLATE.replace("code=CODE", "code=" + encodeURIComponent(code));
+                openApp.addEventListener("click", function () { trace("tap-open", code); });
                 openApp.hidden = false;
                 const install = document.getElementById("install-app");
                 install.href = REDIRECT_CONSTANTS.APP_STORE_URL_AOS;
+                install.addEventListener("click", function () { trace("tap-install", code); });
                 install.hidden = false;
                 document.getElementById("message").textContent = REDIRECT_CONSTANTS.MSG_TAP_TO_OPEN;
                 return;
@@ -125,6 +162,8 @@
 
             // 3초 뒤 스토어 이동 타이머
             let fallbackTimer = setTimeout(function() {
+                // Still visible after 3 s: the app did not open.
+                trace("timer", code);
                 const userAgent = navigator.userAgent;
                 if (/iPhone|iPad|iPod/i.test(userAgent)) {
                     window.location.href = REDIRECT_CONSTANTS.APP_STORE_URL_IOS;
@@ -138,12 +177,15 @@
             // 앱 켜지면 타이머 취소
             document.addEventListener("visibilitychange", function () {
                 if (document.visibilityState === "hidden") {
+                    // The app took over (or the user left the page) before the store timer.
+                    trace("hidden", code);
                     clearTimeout(fallbackTimer);
                 }
             });
 
             // 앱 호출
             try {
+                trace("navigate", code);
                 window.location.href = target;
             } catch (error) {
                 alert(REDIRECT_CONSTANTS.MSG_APP_NOT_INSTALLED);
