@@ -81,10 +81,25 @@
             };
         }
 
+        // Builds the coupon address through the URL API so the code is encoded
+        // exactly once on the way in. `code` arrives already decoded (URLSearchParams
+        // undoes the QR's encoding), so concatenating it as-is put raw characters into
+        // the address: a coupon code like `gangnam40%` became `?code=gangnam40%`, which
+        // CloudFront answers with 403 whenever the app does not take the link (in-app
+        // scanners, typed addresses, app not installed). Printed QRs carry both
+        // `?code=gangnam40%` and `?code=gangnam40%25`; both decode to the same code here
+        // and leave as `?code=gangnam40%25`. Rule: lounge-x-app
+        // docs/contract/deeplink-surface.md, "코드 값 인코딩".
+        function couponLink(code) {
+            const url = new URL(REDIRECT_CONSTANTS.UNIVERSAL_LINK_BASE);
+            url.searchParams.set("code", code);
+            return url.toString();
+        }
+
         window.onload = function() {
             const params = getQueryParams();
             const code = params.code || "";
-            const target = REDIRECT_CONSTANTS.UNIVERSAL_LINK_BASE + code;
+            const target = couponLink(code);
             // Android: nothing navigates by itself, and the button is an intent URL.
             // Measured 2026-09-07 on a Galaxy S20 (Android 13, Samsung Internet) with
             // the Play build installed and link.xyzcorp.io verified: the script-driven
